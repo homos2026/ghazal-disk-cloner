@@ -1,0 +1,61 @@
+name: Build GHAZAL AUTO Disk Cloner Pro (Windows x64)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+jobs:
+  core-unit-tests:
+    name: Run Core Unit Tests (Linux)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure & Test Core
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+          ctest --test-dir build --output-on-failure
+
+  build-windows:
+    name: Build GhazalAuto_Cloner.exe (Win7-Win11 + WinPE)
+    needs: core-unit-tests
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure CMake (MSVC x64 Static /MT)
+        run: |
+          cmake -B build -A x64 -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build GhazalAuto_Cloner.exe
+        run: |
+          cmake --build build --config Release --parallel
+
+      - name: Prepare Dist & Run Core Tests
+        shell: bash
+        run: |
+          ctest --test-dir build -C Release --output-on-failure
+          mkdir -p dist
+          cp build/Release/GhazalAuto_Cloner.exe dist/GhazalAuto_Cloner.exe
+          ls -lh dist/GhazalAuto_Cloner.exe
+
+      - name: Upload GHAZAL AUTO Disk Cloner Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GHAZAL_AUTO_DISK_CLONER_PRO
+          path: dist/GhazalAuto_Cloner.exe
+          if-no-files-found: error
+
+      - name: Send Telegram Notification
+        if: always()
+        shell: bash
+        run: |
+          if [ "${{ job.status }}" == "success" ]; then
+            MSG="🎉 مبروك يا بشمهندس حامد! تم بناء برنامج GHAZAL AUTO Disk Cloner Pro (Legacy + UEFI / Win7-Win11 + WinPE) بنجاح! الملف جاهز للتحميل من GitHub Artifacts."
+          else
+            MSG="⚠️ يا بشمهندس حامد، فشل بناء GHAZAL AUTO Disk Cloner Pro على GitHub Actions. راجع السجلات."
+          fi
+          curl -s -X POST "https://api.telegram.org/bot9014211917:AAGoHRJwvnBainnqahszT-zPl5hoMBhfnAM/sendMessage" \
+            -d chat_id=7895977570 \
+            -d text="$MSG" || true

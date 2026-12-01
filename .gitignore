@@ -1,0 +1,7 @@
+build/
+out/
+dist/
+*.user
+*.suo
+*.log
+GhazalCloner.ini
