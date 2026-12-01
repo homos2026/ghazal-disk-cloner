@@ -88,5 +88,23 @@ bool clone_disk_to_disk(
     const PipelineLogCallback& log_cb,
     std::string& err_out);
 
+/// Mounts a .vhd / .vhdx virtual disk read-only and converts it into a compressed/encrypted .gzimg archive.
+bool convert_vhd_to_gzimg(
+    const std::wstring& vhd_path,
+    BackupOptions opts,
+    std::atomic<bool>& cancel_flag,
+    const ProgressCallback& progress_cb,
+    const PipelineLogCallback& log_cb,
+    std::string& err_out);
+
+/// Mounts a .vhd / .vhdx virtual disk read-only and clones it directly onto a target SSD/HDD with boot repair.
+bool clone_vhd_to_disk(
+    const std::wstring& vhd_path,
+    CloneOptions opts,
+    std::atomic<bool>& cancel_flag,
+    const ProgressCallback& progress_cb,
+    const PipelineLogCallback& log_cb,
+    std::string& err_out);
+
 }  // namespace ghazal
 #endif

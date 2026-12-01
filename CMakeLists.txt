@@ -57,6 +57,7 @@ if(WIN32)
         src/win32/vss_snapshot.cpp
         src/win32/boot_fix.cpp
         src/win32/pipeline_engine.cpp
+        src/win32/vhd_mount.cpp
         src/win32/rescue_usb.cpp
         src/win32/telegram_notify.cpp
         assets/app.rc
@@ -76,6 +77,7 @@ if(WIN32)
         ole32
         oleaut32
         vssapi
+        virtdisk
         winhttp
         delayimp
     )
@@ -84,6 +86,7 @@ if(WIN32)
         target_link_options(GhazalAuto_Cloner PRIVATE
             /MANIFEST:NO
             /DELAYLOAD:vssapi.dll
+            /DELAYLOAD:virtdisk.dll
             /DELAYLOAD:winhttp.dll
         )
     endif()

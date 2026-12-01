@@ -117,7 +117,35 @@ int run_cli(int argc, wchar_t** argv) {
         return 0;
     }
 
-    std::cout << "Usage: GhazalAuto_Cloner.exe [--list | --backup | --verify | --restore | --clone | --make-usb]\n";
+    if (has_arg(L"--vhd-to-gzimg")) {
+        ghazal::BackupOptions opts;
+        opts.output_file = get_arg(L"--out");
+        opts.password = ghazal::to_utf8(get_arg(L"--pass"));
+        opts.raw_sector_mode = has_arg(L"--raw");
+        opts.verify_after_backup = !has_arg(L"--no-verify");
+        auto lvl = get_arg(L"--level", L"fast");
+        if (lvl == L"none") opts.compression = ghazal::kCompressNone;
+        else if (lvl == L"bal") opts.compression = ghazal::kCompressZstdBal;
+        else if (lvl == L"max") opts.compression = ghazal::kCompressZstdMax;
+        bool ok = ghazal::convert_vhd_to_gzimg(get_arg(L"--in"), opts, cancel, prog_fn, log_fn, err);
+        std::cout << "\n";
+        if (!ok) { std::cerr << "ERROR: " << err << "\n"; return 2; }
+        return 0;
+    }
+
+    if (has_arg(L"--vhd-to-disk")) {
+        ghazal::CloneOptions opts;
+        opts.target_disk_index = static_cast<uint32_t>(_wtoi(get_arg(L"--dst", L"1").c_str()));
+        opts.raw_sector_mode = has_arg(L"--raw");
+        opts.auto_resize_os = !has_arg(L"--no-resize");
+        opts.repair_boot = !has_arg(L"--no-bootfix");
+        bool ok = ghazal::clone_vhd_to_disk(get_arg(L"--in"), opts, cancel, prog_fn, log_fn, err);
+        std::cout << "\n";
+        if (!ok) { std::cerr << "ERROR: " << err << "\n"; return 2; }
+        return 0;
+    }
+
+    std::cout << "Usage: GhazalAuto_Cloner.exe [--list | --backup | --verify | --restore | --clone | --make-usb | --vhd-to-gzimg | --vhd-to-disk]\n";
     return 1;
 }
 

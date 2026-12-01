@@ -37,8 +37,9 @@ enum CtrlId : int {
     IDC_NAV_BACKUP = 1001,
     IDC_NAV_RESTORE = 1002,
     IDC_NAV_CLONE = 1003,
-    IDC_NAV_USB = 1004,
-    IDC_BTN_REFRESH = 1005,
+    IDC_NAV_VHD = 1004,
+    IDC_NAV_USB = 1005,
+    IDC_BTN_REFRESH = 1006,
 
     // Shared / Action panel
     IDC_SRC_DISK_COMBO = 1101,
@@ -64,6 +65,9 @@ enum CtrlId : int {
     IDC_DISK_LISTBOX = 1121,
     IDC_IMG_INFO_LABEL = 1122,
     IDC_STATUS_LABEL = 1123,
+    IDC_VHD_EDIT = 1124,
+    IDC_VHD_BROWSE = 1125,
+    IDC_VHD_MODE_COMBO = 1126,
 };
 
 // GHAZAL AUTO Dark Carbon + Gold + Cyan Palette
@@ -79,7 +83,7 @@ constexpr COLORREF kTextPrimary = RGB(241, 245, 249);
 constexpr COLORREF kTextMuted = RGB(148, 163, 184);
 constexpr COLORREF kBorder = RGB(45, 56, 75);
 
-enum TabMode { kTabBackup = 0, kTabRestore = 1, kTabClone = 2, kTabUsb = 3 };
+enum TabMode { kTabBackup = 0, kTabRestore = 1, kTabClone = 2, kTabVhd = 3, kTabUsb = 4 };
 
 struct AppState {
     HWND hwnd = nullptr;
@@ -110,13 +114,14 @@ struct AppState {
     std::vector<HWND> label_hw;
 
     // Controls
-    HWND nav_btns[4]{};
+    HWND nav_btns[5]{};
     HWND btn_refresh{};
     HWND disk_listbox{};
     HWND lbl_src{}, combo_src{};
     HWND lbl_dst{}, combo_dst{};
     HWND lbl_file{}, edit_file{}, btn_file{}, btn_inspect{};
     HWND lbl_wim{}, edit_wim{}, btn_wim{};
+    HWND lbl_vhd{}, edit_vhd{}, btn_vhd{}, lbl_vhd_mode{}, combo_vhd_mode{};
     HWND lbl_pass{}, edit_pass{};
     HWND lbl_comp{}, combo_comp{};
     HWND chk_raw{}, chk_verify{}, chk_resize{}, chk_bootfix{}, chk_tg{};
@@ -253,41 +258,53 @@ void update_tab_visibility(AppState* st) {
     const bool is_bkp = (t == kTabBackup);
     const bool is_rst = (t == kTabRestore);
     const bool is_cln = (t == kTabClone);
+    const bool is_vhd = (t == kTabVhd);
     const bool is_usb = (t == kTabUsb);
+    const int vhd_mode = static_cast<int>(SendMessageW(st->combo_vhd_mode, CB_GETCURSEL, 0, 0));
+    const bool vhd_to_img = is_vhd && (vhd_mode <= 0);
+    const bool vhd_to_disk = is_vhd && (vhd_mode == 1);
 
     show(st->lbl_src, is_bkp || is_cln);
     show(st->combo_src, is_bkp || is_cln);
 
-    show(st->lbl_dst, is_rst || is_cln || is_usb);
-    show(st->combo_dst, is_rst || is_cln || is_usb);
+    show(st->lbl_vhd, is_vhd);
+    show(st->edit_vhd, is_vhd);
+    show(st->btn_vhd, is_vhd);
+    show(st->lbl_vhd_mode, is_vhd);
+    show(st->combo_vhd_mode, is_vhd);
+
+    show(st->lbl_dst, is_rst || is_cln || is_usb || vhd_to_disk);
+    show(st->combo_dst, is_rst || is_cln || is_usb || vhd_to_disk);
     SetWindowTextW(st->lbl_dst, is_usb ? L"Target USB Drive (يُفرمت بالكامل):"
                                        : L"Target Disk (الهارد الهدف - سيتم مسحه):");
 
-    show(st->lbl_file, is_bkp || is_rst);
-    show(st->edit_file, is_bkp || is_rst);
-    show(st->btn_file, is_bkp || is_rst);
+    show(st->lbl_file, is_bkp || is_rst || vhd_to_img);
+    show(st->edit_file, is_bkp || is_rst || vhd_to_img);
+    show(st->btn_file, is_bkp || is_rst || vhd_to_img);
     show(st->btn_inspect, is_rst);
-    SetWindowTextW(st->lbl_file, is_bkp ? L"Output Image (.gzimg):" : L"Backup Image (.gzimg):");
+    SetWindowTextW(st->lbl_file, (is_bkp || vhd_to_img) ? L"Output Image (.gzimg):" : L"Backup Image (.gzimg):");
 
     show(st->lbl_wim, is_usb);
     show(st->edit_wim, is_usb);
     show(st->btn_wim, is_usb);
 
-    show(st->lbl_pass, is_bkp || is_rst);
-    show(st->edit_pass, is_bkp || is_rst);
+    show(st->lbl_pass, is_bkp || is_rst || vhd_to_img);
+    show(st->edit_pass, is_bkp || is_rst || vhd_to_img);
 
-    show(st->lbl_comp, is_bkp);
-    show(st->combo_comp, is_bkp);
+    show(st->lbl_comp, is_bkp || vhd_to_img);
+    show(st->combo_comp, is_bkp || vhd_to_img);
 
-    show(st->chk_raw, is_bkp || is_cln);
-    show(st->chk_verify, is_bkp);
-    show(st->chk_resize, is_rst || is_cln);
-    show(st->chk_bootfix, is_rst || is_cln);
+    show(st->chk_raw, is_bkp || is_cln || vhd_to_img);
+    show(st->chk_verify, is_bkp || vhd_to_img);
+    show(st->chk_resize, is_rst || is_cln || vhd_to_disk);
+    show(st->chk_bootfix, is_rst || is_cln || vhd_to_disk);
     show(st->lbl_img_info, is_rst);
 
     const wchar_t* cta = L"START BACKUP (.GZIMG)";
     if (is_rst) cta = L"RESTORE IMAGE TO DISK";
     else if (is_cln) cta = L"CLONE DISK DIRECTLY";
+    else if (vhd_to_img) cta = L"CONVERT .VHD/.VHDX -> .GZIMG";
+    else if (vhd_to_disk) cta = L"CLONE .VHD/.VHDX -> TARGET DISK";
     else if (is_usb) cta = L"CREATE DUAL-BOOT RESCUE USB";
     SetWindowTextW(st->btn_action, cta);
 
@@ -299,7 +316,7 @@ void set_busy_ui(AppState* st, bool busy) {
     EnableWindow(st->btn_action, !busy);
     EnableWindow(st->btn_refresh, !busy);
     EnableWindow(st->btn_cancel, busy);
-    for (int i = 0; i < 4; ++i) EnableWindow(st->nav_btns[i], !busy);
+    for (int i = 0; i < 5; ++i) EnableWindow(st->nav_btns[i], !busy);
 }
 
 void draw_partition_bar(Gdiplus::Graphics& g, const WinDiskInfo& d, int x, int y, int w, int h) {
@@ -367,6 +384,7 @@ void paint_window_chrome(AppState* st, HDC hdc, const RECT& rc) {
         L"BACKUP DISK TO .GZIMG (LIVE VSS + ZSTD + AES-256)",
         L"RESTORE .GZIMG IMAGE TO DISK (LEGACY MBR & UEFI GPT)",
         L"DIRECT HIGH-SPEED DISK-TO-DISK CLONE",
+        L"IMPORT .VHD / .VHDX VIRTUAL DISK (ACRONIS / MACRIUM MIGRATION)",
         L"DUAL-BOOT RESCUE USB BUILDER (LEGACY BIOS + UEFI x64)",
     };
     Gdiplus::Font fHdr(&ff, 15, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
@@ -489,6 +507,18 @@ void browse_open_wim(AppState* st) {
     ofn.nMaxFile = MAX_PATH;
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
     if (GetOpenFileNameW(&ofn)) SetWindowTextW(st->edit_wim, file);
+}
+
+void browse_open_vhd(AppState* st) {
+    wchar_t file[MAX_PATH]{};
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = st->hwnd;
+    ofn.lpstrFilter = L"Virtual Hard Disk (*.vhd;*.vhdx)\0*.vhd;*.vhdx\0All Files\0*.*\0";
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+    if (GetOpenFileNameW(&ofn)) SetWindowTextW(st->edit_vhd, file);
 }
 
 void do_inspect_image(AppState* st) {
@@ -633,6 +663,67 @@ void start_active_operation(AppState* st) {
             notify_tg(summary);
             post_done(hwnd, ok, summary);
         });
+    } else if (st->active_tab == kTabVhd) {
+        std::wstring vhd_path = get_ctrl_text(st->edit_vhd);
+        if (vhd_path.empty()) {
+            MessageBoxW(hwnd, L"Choose a .vhd or .vhdx virtual disk file.", L"GHAZAL AUTO", MB_ICONWARNING);
+            return;
+        }
+        int vhd_mode = static_cast<int>(SendMessageW(st->combo_vhd_mode, CB_GETCURSEL, 0, 0));
+        if (vhd_mode <= 0) {
+            BackupOptions opts;
+            opts.output_file = get_ctrl_text(st->edit_file);
+            if (opts.output_file.empty()) {
+                MessageBoxW(hwnd, L"Choose an output .gzimg file path.", L"GHAZAL AUTO", MB_ICONWARNING);
+                return;
+            }
+            int csel = static_cast<int>(SendMessageW(st->combo_comp, CB_GETCURSEL, 0, 0));
+            opts.compression = static_cast<GzCompression>(std::clamp(csel, 0, 3));
+            opts.password = to_utf8(get_ctrl_text(st->edit_pass));
+            opts.raw_sector_mode = (SendMessageW(st->chk_raw, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            opts.verify_after_backup = (SendMessageW(st->chk_verify, BM_GETCHECK, 0, 0) == BST_CHECKED);
+
+            set_busy_ui(st, true);
+            append_log(st, "Converting VHD/VHDX to .gzimg...");
+            st->worker = std::thread([st, vhd_path, opts, hwnd, notify_tg]() {
+                std::string err;
+                bool ok = convert_vhd_to_gzimg(
+                    vhd_path, opts, st->cancel_flag,
+                    [hwnd](const LiveProgress& lp) { post_progress(hwnd, lp); },
+                    [hwnd](const std::string& l) { post_log(hwnd, l); },
+                    err);
+                std::string summary = ok ? "GHAZAL AUTO Cloner: VHD/VHDX converted to .gzimg successfully!"
+                                         : ("VHD conversion failed: " + err);
+                notify_tg(summary);
+                post_done(hwnd, ok, summary);
+            });
+        } else {
+            CloneOptions opts;
+            opts.target_disk_index = combo_selected_disk(st->combo_dst);
+            opts.auto_resize_os = (SendMessageW(st->chk_resize, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            opts.repair_boot = (SendMessageW(st->chk_bootfix, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            std::wstring warn = L"WARNING: ALL DATA ON DISK " + std::to_wstring(opts.target_disk_index) +
+                                L" WILL BE ERASED!\n\nClone VHD/VHDX onto Disk " +
+                                std::to_wstring(opts.target_disk_index) + L"?";
+            if (MessageBoxW(hwnd, warn.c_str(), L"Confirm VHD Clone",
+                            MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) != IDYES) {
+                return;
+            }
+            set_busy_ui(st, true);
+            append_log(st, "Cloning VHD/VHDX onto Disk " + std::to_string(opts.target_disk_index) + "...");
+            st->worker = std::thread([st, vhd_path, opts, hwnd, notify_tg]() {
+                std::string err;
+                bool ok = clone_vhd_to_disk(
+                    vhd_path, opts, st->cancel_flag,
+                    [hwnd](const LiveProgress& lp) { post_progress(hwnd, lp); },
+                    [hwnd](const std::string& l) { post_log(hwnd, l); },
+                    err);
+                std::string summary = ok ? "GHAZAL AUTO Cloner: VHD/VHDX cloned to SSD successfully!"
+                                         : ("VHD clone failed: " + err);
+                notify_tg(summary);
+                post_done(hwnd, ok, summary);
+            });
+        }
     } else if (st->active_tab == kTabUsb) {
         RescueUsbOptions opts;
         opts.target_usb_disk_index = combo_selected_disk(st->combo_dst);
@@ -678,11 +769,12 @@ void create_ui_controls(AppState* st, HWND hwnd) {
     };
 
     // Sidebar Navigation
-    st->nav_btns[0] = mk_btn(L"  Backup Image (.gzimg)", 14, 90, 182, 42, IDC_NAV_BACKUP);
-    st->nav_btns[1] = mk_btn(L"  Restore Image", 14, 140, 182, 42, IDC_NAV_RESTORE);
-    st->nav_btns[2] = mk_btn(L"  Direct Disk Clone", 14, 190, 182, 42, IDC_NAV_CLONE);
-    st->nav_btns[3] = mk_btn(L"  Rescue USB (WinPE)", 14, 240, 182, 42, IDC_NAV_USB);
-    st->btn_refresh = mk_btn(L"Refresh Disks", 14, 310, 182, 34, IDC_BTN_REFRESH);
+    st->nav_btns[0] = mk_btn(L"  Backup Image (.gzimg)", 14, 90, 182, 40, IDC_NAV_BACKUP);
+    st->nav_btns[1] = mk_btn(L"  Restore Image", 14, 136, 182, 40, IDC_NAV_RESTORE);
+    st->nav_btns[2] = mk_btn(L"  Direct Disk Clone", 14, 182, 182, 40, IDC_NAV_CLONE);
+    st->nav_btns[3] = mk_btn(L"  Import VHD / VHDX", 14, 228, 182, 40, IDC_NAV_VHD);
+    st->nav_btns[4] = mk_btn(L"  Rescue USB (WinPE)", 14, 274, 182, 40, IDC_NAV_USB);
+    st->btn_refresh = mk_btn(L"Refresh Disks", 14, 336, 182, 34, IDC_BTN_REFRESH);
 
     // Physical Disks List
     mk_lbl(L"Detected Storage Drives (انقر لعرض تقسيم الهارد):", 230, 80, 400, 20);
@@ -719,6 +811,24 @@ void create_ui_controls(AppState* st, HWND hwnd) {
                                    reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_WIM_EDIT)), hi, nullptr);
     SendMessageW(st->edit_wim, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
     st->btn_wim = mk_btn(L"Pick WIM", 878, 310, 92, 28, IDC_WIM_BROWSE);
+
+    st->lbl_vhd = mk_lbl(L"Source .VHD / .VHDX File:", 230, 246, 220, 20);
+    st->edit_vhd = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL,
+                                   455, 243, 415, 26, hwnd,
+                                   reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_VHD_EDIT)), hi, nullptr);
+    SendMessageW(st->edit_vhd, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
+    st->btn_vhd = mk_btn(L"Pick VHD", 878, 242, 92, 28, IDC_VHD_BROWSE);
+
+    st->lbl_vhd_mode = mk_lbl(L"Import Mode:", 230, 382, 220, 20);
+    st->combo_vhd_mode = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST,
+                                         455, 378, 515, 120, hwnd,
+                                         reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_VHD_MODE_COMBO)), hi, nullptr);
+    SendMessageW(st->combo_vhd_mode, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
+    SendMessageW(st->combo_vhd_mode, CB_ADDSTRING, 0,
+                 reinterpret_cast<LPARAM>(L"Convert .VHD/.VHDX -> .GZIMG Image (تحويل لصيغة البرنامج)"));
+    SendMessageW(st->combo_vhd_mode, CB_ADDSTRING, 0,
+                 reinterpret_cast<LPARAM>(L"Clone .VHD/.VHDX -> Target Disk Directly (نسخ مباشر لهارد مع إصلاح البوت)"));
+    SendMessageW(st->combo_vhd_mode, CB_SETCURSEL, 0, 0);
 
     st->lbl_pass = mk_lbl(L"Encryption Password (اختياري):", 230, 348, 220, 20);
     st->edit_pass = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL,
@@ -866,7 +976,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             if (id >= IDC_NAV_BACKUP && id <= IDC_NAV_USB) {
                 st->active_tab = static_cast<TabMode>(id - IDC_NAV_BACKUP);
                 update_tab_visibility(st);
-                for (int i = 0; i < 4; ++i) InvalidateRect(st->nav_btns[i], nullptr, FALSE);
+                for (int i = 0; i < 5; ++i) InvalidateRect(st->nav_btns[i], nullptr, FALSE);
+            } else if (id == IDC_VHD_MODE_COMBO && code == CBN_SELCHANGE) {
+                update_tab_visibility(st);
             } else if (id == IDC_BTN_REFRESH) {
                 populate_disk_lists(st);
                 InvalidateRect(hwnd, nullptr, FALSE);
@@ -874,10 +986,12 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             } else if (id == IDC_DISK_LISTBOX && code == LBN_SELCHANGE) {
                 InvalidateRect(hwnd, nullptr, FALSE);
             } else if (id == IDC_FILE_BROWSE) {
-                if (st->active_tab == kTabBackup) browse_save_gzimg(st);
+                if (st->active_tab == kTabBackup || st->active_tab == kTabVhd) browse_save_gzimg(st);
                 else browse_open_gzimg(st);
             } else if (id == IDC_WIM_BROWSE) {
                 browse_open_wim(st);
+            } else if (id == IDC_VHD_BROWSE) {
+                browse_open_vhd(st);
             } else if (id == IDC_BTN_INSPECT) {
                 do_inspect_image(st);
             } else if (id == IDC_BTN_ACTION) {

@@ -6,6 +6,7 @@
 #include "core/partition_planner.h"
 #include "win32/boot_fix.h"
 #include "win32/crypto_cng.h"
+#include "win32/vhd_mount.h"
 #include "win32/vss_snapshot.h"
 
 #include <winioctl.h>
@@ -1241,6 +1242,46 @@ bool clone_disk_to_disk(
 
     emit_log(log_cb, "Direct Disk Clone completed successfully!");
     return true;
+}
+
+bool convert_vhd_to_gzimg(
+    const std::wstring& vhd_path,
+    BackupOptions opts,
+    std::atomic<bool>& cancel_flag,
+    const ProgressCallback& progress_cb,
+    const PipelineLogCallback& log_cb,
+    std::string& err_out) {
+    enable_backup_privileges();
+    MountedVirtualDisk vhd;
+    emit_log(log_cb, "Attaching VHD/VHDX virtual disk read-only: " + to_utf8(vhd_path));
+    if (!vhd.attach_readonly(vhd_path, err_out)) return false;
+
+    emit_log(log_cb, "Virtual disk mounted at PhysicalDrive" + std::to_string(vhd.disk_index()) + ".");
+    opts.source_disk_index = vhd.disk_index();
+    opts.use_vss = false;  // Virtual disk attached read-only is already static & consistent
+    bool ok = backup_disk_to_gzimg(opts, cancel_flag, progress_cb, log_cb, err_out);
+    vhd.detach();
+    return ok;
+}
+
+bool clone_vhd_to_disk(
+    const std::wstring& vhd_path,
+    CloneOptions opts,
+    std::atomic<bool>& cancel_flag,
+    const ProgressCallback& progress_cb,
+    const PipelineLogCallback& log_cb,
+    std::string& err_out) {
+    enable_backup_privileges();
+    MountedVirtualDisk vhd;
+    emit_log(log_cb, "Attaching VHD/VHDX virtual disk read-only: " + to_utf8(vhd_path));
+    if (!vhd.attach_readonly(vhd_path, err_out)) return false;
+
+    emit_log(log_cb, "Virtual disk mounted at PhysicalDrive" + std::to_string(vhd.disk_index()) + ".");
+    opts.source_disk_index = vhd.disk_index();
+    opts.use_vss = false;
+    bool ok = clone_disk_to_disk(opts, cancel_flag, progress_cb, log_cb, err_out);
+    vhd.detach();
+    return ok;
 }
 
 }  // namespace ghazal
