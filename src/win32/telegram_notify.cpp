@@ -59,7 +59,7 @@ bool send_telegram_message(
             WinHttpReceiveResponse(hRequest, nullptr)) {
             DWORD status = 0, sz = sizeof(status);
             WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                                WINHTTP_HEADER_NAME_BY_DEFAULT, &status, &sz, nullptr);
+                                WINHTTP_HEADER_NAME_BY_INDEX, &status, &sz, WINHTTP_NO_HEADER_INDEX);
             ok = (status >= 200 && status < 300);
         }
         WinHttpCloseHandle(hRequest);

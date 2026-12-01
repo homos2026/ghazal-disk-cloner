@@ -57,5 +57,5 @@ jobs:
             MSG="⚠️ يا بشمهندس حامد، فشل بناء GHAZAL AUTO Disk Cloner Pro على GitHub Actions. راجع السجلات."
           fi
           curl -s -X POST "https://api.telegram.org/bot9014211917:AAGoHRJwvnBainnqahszT-zPl5hoMBhfnAM/sendMessage" \
-            -d chat_id=7895977570 \
-            -d text="$MSG" || true
+            -d "chat_id=7895977570" \
+            --data-urlencode "text=$MSG" || true
