@@ -74,10 +74,11 @@ int zstd_level_for(GzCompression mode) noexcept {
     switch (mode) {
         case kCompressNone: return 0;
         case kCompressZstdFast: return 1;
-        case kCompressZstdBal: return 3;
+        case kCompressZstdBal: return 5;
         case kCompressZstdMax: return 9;
+        case kCompressZstdUltraFast: return -2;
     }
-    return 1;
+    return 5;
 }
 
 std::vector<uint8_t> serialize_disk_meta(const GzDiskMeta& meta) {

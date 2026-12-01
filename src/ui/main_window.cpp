@@ -432,7 +432,7 @@ void paint_owner_button(const DRAWITEMSTRUCT* dis, const AppState* st) {
     COLORREF border = kBorder;
 
     if (dis->CtlID >= IDC_NAV_BACKUP && dis->CtlID <= IDC_NAV_USB) {
-        bool active = (dis->CtlID - IDC_NAV_BACKUP) == static_cast<int>(st->active_tab);
+        bool active = (static_cast<int>(dis->CtlID) - IDC_NAV_BACKUP) == static_cast<int>(st->active_tab);
         bg = active ? RGB(28, 38, 56) : kBgSidebar;
         txt = active ? kGold : kTextMuted;
         border = active ? kGold : kBgSidebar;
@@ -554,6 +554,23 @@ uint32_t combo_selected_disk(HWND combo, uint32_t fallback = 0) {
     return static_cast<uint32_t>(SendMessageW(combo, CB_GETITEMDATA, sel, 0));
 }
 
+GzCompression combo_selected_comp(HWND combo) {
+    int sel = static_cast<int>(SendMessageW(combo, CB_GETCURSEL, 0, 0));
+    if (sel < 0) return kCompressZstdBal;
+    return static_cast<GzCompression>(SendMessageW(combo, CB_GETITEMDATA, sel, 0));
+}
+
+bool is_path_on_disk(const std::wstring& path, const WinDiskInfo* d) {
+    if (!d || path.size() < 2 || path[1] != L':') return false;
+    char ltr = static_cast<char>(toupper(static_cast<unsigned char>(path[0])));
+    for (const auto& p : d->partitions) {
+        if (!p.letter.empty() && static_cast<char>(toupper(static_cast<unsigned char>(p.letter[0]))) == ltr) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void start_active_operation(AppState* st) {
     if (st->busy.load()) return;
     if (st->worker.joinable()) st->worker.join();
@@ -581,11 +598,17 @@ void start_active_operation(AppState* st) {
             MessageBoxW(hwnd, L"Choose an output .gzimg file path.", L"GHAZAL AUTO", MB_ICONWARNING);
             return;
         }
-        int csel = static_cast<int>(SendMessageW(st->combo_comp, CB_GETCURSEL, 0, 0));
-        opts.compression = static_cast<GzCompression>(std::clamp(csel, 0, 3));
+        opts.compression = combo_selected_comp(st->combo_comp);
         opts.password = to_utf8(get_ctrl_text(st->edit_pass));
         opts.raw_sector_mode = (SendMessageW(st->chk_raw, BM_GETCHECK, 0, 0) == BST_CHECKED);
         opts.verify_after_backup = (SendMessageW(st->chk_verify, BM_GETCHECK, 0, 0) == BST_CHECKED);
+
+        for (const auto& d : st->disks) {
+            if (d.disk_index == opts.source_disk_index && is_path_on_disk(opts.output_file, &d)) {
+                append_log(st, "TIP: Saving .gzimg onto a DIFFERENT physical drive improves speed significantly!");
+                break;
+            }
+        }
 
         set_busy_ui(st, true);
         append_log(st, "Starting Backup of Disk " + std::to_string(opts.source_disk_index) + "...");
@@ -677,8 +700,7 @@ void start_active_operation(AppState* st) {
                 MessageBoxW(hwnd, L"Choose an output .gzimg file path.", L"GHAZAL AUTO", MB_ICONWARNING);
                 return;
             }
-            int csel = static_cast<int>(SendMessageW(st->combo_comp, CB_GETCURSEL, 0, 0));
-            opts.compression = static_cast<GzCompression>(std::clamp(csel, 0, 3));
+            opts.compression = combo_selected_comp(st->combo_comp);
             opts.password = to_utf8(get_ctrl_text(st->edit_pass));
             opts.raw_sector_mode = (SendMessageW(st->chk_raw, BM_GETCHECK, 0, 0) == BST_CHECKED);
             opts.verify_after_backup = (SendMessageW(st->chk_verify, BM_GETCHECK, 0, 0) == BST_CHECKED);
@@ -760,10 +782,20 @@ void create_ui_controls(AppState* st, HWND hwnd) {
                                  x, y, w, h, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), hi, nullptr);
         return c;
     };
+    auto disable_visual_theme = [](HWND c) {
+        if (HMODULE hUx = LoadLibraryW(L"uxtheme.dll")) {
+            using PfnSetTheme = HRESULT(WINAPI*)(HWND, LPCWSTR, LPCWSTR);
+            if (auto pfn = reinterpret_cast<PfnSetTheme>(GetProcAddress(hUx, "SetWindowTheme"))) {
+                pfn(c, L"", L"");
+            }
+            FreeLibrary(hUx);
+        }
+    };
     auto mk_chk = [&](const wchar_t* txt, int x, int y, int w, int h, int id, bool checked) {
         HWND c = CreateWindowExW(0, L"BUTTON", txt, WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
                                  x, y, w, h, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), hi, nullptr);
         SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
+        disable_visual_theme(c);
         if (checked) SendMessageW(c, BM_SETCHECK, BST_CHECKED, 0);
         return c;
     };
@@ -838,20 +870,25 @@ void create_ui_controls(AppState* st, HWND hwnd) {
 
     st->lbl_comp = mk_lbl(L"Compression:", 690, 348, 95, 20);
     st->combo_comp = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST,
-                                     788, 345, 182, 160, hwnd,
+                                     788, 345, 182, 180, hwnd,
                                      reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_COMP_COMBO)), hi, nullptr);
     SendMessageW(st->combo_comp, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
-    SendMessageW(st->combo_comp, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"None (Raw NVMe Speed)"));
-    SendMessageW(st->combo_comp, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Zstd Fast (Recommended)"));
-    SendMessageW(st->combo_comp, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Zstd Balanced (Level 3)"));
-    SendMessageW(st->combo_comp, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Zstd Max Compact (L9)"));
-    SendMessageW(st->combo_comp, CB_SETCURSEL, 1, 0);
+    auto add_comp = [&](const wchar_t* label, GzCompression val) {
+        int idx = static_cast<int>(SendMessageW(st->combo_comp, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label)));
+        SendMessageW(st->combo_comp, CB_SETITEMDATA, idx, static_cast<LPARAM>(val));
+    };
+    add_comp(L"None (Raw Max Speed)", kCompressNone);
+    add_comp(L"Zstd Ultra-Fast (L-2)", kCompressZstdUltraFast);
+    add_comp(L"Zstd Fast (Level 1)", kCompressZstdFast);
+    add_comp(L"Zstd Compact (L5 - Best)", kCompressZstdBal);
+    add_comp(L"Zstd Max Small (Level 9)", kCompressZstdMax);
+    SendMessageW(st->combo_comp, CB_SETCURSEL, 3, 0);
 
     st->lbl_img_info = mk_lbl(L"Image Info: Click Inspect after choosing a .gzimg file.", 230, 382, 740, 22, IDC_IMG_INFO_LABEL);
 
-    // Feature checkboxes
+    // Feature checkboxes (Verify unchecked by default so backup finishes immediately; can still check manually)
     st->chk_raw = mk_chk(L"Raw Sector-by-Sector (Bad Sector Skip)", 230, 410, 290, 22, IDC_CHK_RAW, false);
-    st->chk_verify = mk_chk(L"Verify Image Integrity (SHA-256) After Backup", 530, 410, 340, 22, IDC_CHK_VERIFY, true);
+    st->chk_verify = mk_chk(L"Verify Integrity (SHA-256) After Backup (Slower)", 530, 410, 360, 22, IDC_CHK_VERIFY, false);
     st->chk_resize = mk_chk(L"Auto-Resize OS Partition (C:)", 230, 410, 250, 22, IDC_CHK_RESIZE, true);
     st->chk_bootfix = mk_chk(L"Auto-Fix Windows Boot (Legacy MBR & UEFI GPT)", 500, 410, 390, 22, IDC_CHK_BOOTFIX, true);
 

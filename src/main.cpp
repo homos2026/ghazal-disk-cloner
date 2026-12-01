@@ -62,11 +62,13 @@ int run_cli(int argc, wchar_t** argv) {
         opts.output_file = get_arg(L"--out");
         opts.password = ghazal::to_utf8(get_arg(L"--pass"));
         opts.raw_sector_mode = has_arg(L"--raw");
-        opts.verify_after_backup = !has_arg(L"--no-verify");
-        auto lvl = get_arg(L"--level", L"fast");
+        opts.verify_after_backup = has_arg(L"--verify-after");
+        auto lvl = get_arg(L"--level", L"bal");
         if (lvl == L"none") opts.compression = ghazal::kCompressNone;
-        else if (lvl == L"bal") opts.compression = ghazal::kCompressZstdBal;
+        else if (lvl == L"ufast") opts.compression = ghazal::kCompressZstdUltraFast;
+        else if (lvl == L"fast") opts.compression = ghazal::kCompressZstdFast;
         else if (lvl == L"max") opts.compression = ghazal::kCompressZstdMax;
+        else opts.compression = ghazal::kCompressZstdBal;
         bool ok = ghazal::backup_disk_to_gzimg(opts, cancel, prog_fn, log_fn, err);
         std::cout << "\n";
         if (!ok) { std::cerr << "ERROR: " << err << "\n"; return 2; }
@@ -122,11 +124,13 @@ int run_cli(int argc, wchar_t** argv) {
         opts.output_file = get_arg(L"--out");
         opts.password = ghazal::to_utf8(get_arg(L"--pass"));
         opts.raw_sector_mode = has_arg(L"--raw");
-        opts.verify_after_backup = !has_arg(L"--no-verify");
-        auto lvl = get_arg(L"--level", L"fast");
+        opts.verify_after_backup = has_arg(L"--verify-after");
+        auto lvl = get_arg(L"--level", L"bal");
         if (lvl == L"none") opts.compression = ghazal::kCompressNone;
-        else if (lvl == L"bal") opts.compression = ghazal::kCompressZstdBal;
+        else if (lvl == L"ufast") opts.compression = ghazal::kCompressZstdUltraFast;
+        else if (lvl == L"fast") opts.compression = ghazal::kCompressZstdFast;
         else if (lvl == L"max") opts.compression = ghazal::kCompressZstdMax;
+        else opts.compression = ghazal::kCompressZstdBal;
         bool ok = ghazal::convert_vhd_to_gzimg(get_arg(L"--in"), opts, cancel, prog_fn, log_fn, err);
         std::cout << "\n";
         if (!ok) { std::cerr << "ERROR: " << err << "\n"; return 2; }

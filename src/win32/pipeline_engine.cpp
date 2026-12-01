@@ -18,6 +18,7 @@
 #include <ctime>
 #include <deque>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <thread>
 
@@ -109,13 +110,95 @@ bool write_file_exact(HANDLE h, const void* src, uint32_t len) {
     return true;
 }
 
+uint64_t exclude_system_junk_from_bitmap(
+    const std::wstring& dev_path,
+    uint8_t* bitmap_bytes,
+    uint64_t total_clusters,
+    uint32_t cluster_size) {
+    if (!bitmap_bytes || total_clusters == 0 || cluster_size == 0) return 0;
+
+    std::wstring base = dev_path;
+    while (!base.empty() && base.back() == L'\\') base.pop_back();
+
+    const wchar_t* junk_rel_paths[] = {
+        L"\\pagefile.sys",
+        L"\\hiberfil.sys",
+        L"\\swapfile.sys",
+        L"\\DumpStack.log.tmp",
+        L"\\DumpStack.log",
+    };
+
+    uint64_t excluded_clusters = 0;
+    std::vector<uint8_t> rp_buf(64U * 1024U);
+
+    for (const auto* rel : junk_rel_paths) {
+        std::wstring full = base + rel;
+        HANDLE hf = CreateFileW(
+            full.c_str(),
+            FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            nullptr);
+        if (hf == INVALID_HANDLE_VALUE) continue;
+
+        STARTING_VCN_INPUT_BUFFER vcn_in{};
+        vcn_in.StartingVcn.QuadPart = 0;
+        while (true) {
+            DWORD returned = 0;
+            BOOL ok = DeviceIoControl(
+                hf,
+                FSCTL_GET_RETRIEVAL_POINTERS,
+                &vcn_in,
+                sizeof(vcn_in),
+                rp_buf.data(),
+                static_cast<DWORD>(rp_buf.size()),
+                &returned,
+                nullptr);
+            DWORD err = ok ? ERROR_SUCCESS : GetLastError();
+            if (!ok && err != ERROR_MORE_DATA) break;
+
+            const auto* rpb = reinterpret_cast<const RETRIEVAL_POINTERS_BUFFER*>(rp_buf.data());
+            if (rpb->ExtentCount == 0) break;
+
+            LONGLONG prev_vcn = rpb->StartingVcn.QuadPart;
+            for (DWORD i = 0; i < rpb->ExtentCount; ++i) {
+                const LONGLONG next_vcn = rpb->Extents[i].NextVcn.QuadPart;
+                const LONGLONG lcn = rpb->Extents[i].Lcn.QuadPart;
+                const LONGLONG count = next_vcn - prev_vcn;
+                if (lcn >= 0 && count > 0) {
+                    const uint64_t ustart = static_cast<uint64_t>(lcn);
+                    const uint64_t uend = std::min<uint64_t>(total_clusters, ustart + static_cast<uint64_t>(count));
+                    for (uint64_t c = ustart; c < uend; ++c) {
+                        uint8_t& byte = bitmap_bytes[c >> 3U];
+                        const uint8_t mask = static_cast<uint8_t>(1U << (c & 7U));
+                        if ((byte & mask) != 0) {
+                            byte &= static_cast<uint8_t>(~mask);
+                            ++excluded_clusters;
+                        }
+                    }
+                }
+                prev_vcn = next_vcn;
+            }
+            if (ok) break;
+            vcn_in.StartingVcn = rpb->Extents[rpb->ExtentCount - 1].NextVcn;
+        }
+        CloseHandle(hf);
+    }
+
+    return excluded_clusters * static_cast<uint64_t>(cluster_size);
+}
+
 bool query_volume_extents(
     const std::wstring& dev_path,
     uint64_t part_size_bytes,
     uint32_t chunk_size,
     std::vector<ExtentRun>& out_runs,
-    bool& used_bitmap) {
+    bool& used_bitmap,
+    uint64_t& excluded_bytes_out) {
     used_bitmap = false;
+    excluded_bytes_out = 0;
     HANDLE hv = CreateFileW(dev_path.c_str(), GENERIC_READ,
                             FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                             OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
@@ -150,14 +233,15 @@ bool query_volume_extents(
         return false;
     }
 
-    const auto* vb = reinterpret_cast<const VOLUME_BITMAP_BUFFER*>(out_buf.data());
+    auto* vb = reinterpret_cast<VOLUME_BITMAP_BUFFER*>(out_buf.data());
     const uint64_t total_clusters = static_cast<uint64_t>(vb->BitmapSize.QuadPart);
     if (total_clusters == 0 || returned <= offsetof(VOLUME_BITMAP_BUFFER, Buffer)) {
         return false;
     }
 
-    auto coalesced = build_extents_from_bitmap(vb->Buffer, total_clusters, cluster_size, 65536ULL);
-    // Ensure filesystem tail / backup boot sector isn't truncated if bitmap omitted last cluster
+    excluded_bytes_out = exclude_system_junk_from_bitmap(dev_path, vb->Buffer, total_clusters, cluster_size);
+    // Merge up to 512 KB gaps so fragmented OS/Xentry files read cleanly as sequential multi-MB I/O
+    auto coalesced = build_extents_from_bitmap(vb->Buffer, total_clusters, cluster_size, 524288ULL);
     out_runs = chunk_extents(coalesced, chunk_size);
     used_bitmap = !out_runs.empty();
     return used_bitmap;
@@ -226,10 +310,16 @@ bool prepare_source_read_plans(
             std::wstring snap_dev = vss_out.snapshot_device_for(wp.volume_guid + L"\\");
             std::wstring vol_dev = snap_dev.empty() ? wp.volume_guid : snap_dev;
             bool used_bm = false;
-            if (query_volume_extents(vol_dev, wp.size_bytes, chunk_size, rp.chunks, used_bm)) {
+            uint64_t excl_bytes = 0;
+            if (query_volume_extents(vol_dev, wp.size_bytes, chunk_size, rp.chunks, used_bm, excl_bytes)) {
                 rp.source_device = vol_dev;
                 rp.read_base_offset = 0;
                 gm.used_bitmap_mode = true;
+                if (excl_bytes > 0) {
+                    emit_log(log_cb, "Partition " + std::to_string(i + 1) +
+                                         ": excluded " + format_bytes(excl_bytes) +
+                                         " (pagefile/hiberfil/swapfile).");
+                }
             } else {
                 rp.source_device = snap_dev.empty() ? phys_path : snap_dev;
                 rp.read_base_offset = snap_dev.empty() ? wp.offset_bytes : 0;
@@ -368,7 +458,11 @@ bool backup_disk_to_gzimg(
         uint64_t seq = 0;
         uint32_t part_idx = 0;
         uint64_t rel_offset = 0;
-        std::vector<uint8_t> raw;
+        std::shared_ptr<const std::vector<uint8_t>> raw;
+    };
+    struct HashJob {
+        uint32_t part_idx = 0;
+        std::shared_ptr<const std::vector<uint8_t>> raw;
     };
     struct EncodedJob {
         uint64_t seq = 0;
@@ -384,13 +478,16 @@ bool backup_disk_to_gzimg(
 
     const int zstd_lvl = zstd_level_for(opts.compression);
     const unsigned hw = std::thread::hardware_concurrency();
-    const size_t num_workers = std::clamp<size_t>(hw ? hw : 4, 2, 12);
+    const size_t num_workers = std::clamp<size_t>(hw ? hw : 4, 2, 16);
 
-    std::mutex read_mtx, write_mtx;
-    std::condition_variable cv_read_not_empty, cv_read_not_full, cv_write_ready;
+    std::mutex read_mtx, hash_mtx, write_mtx;
+    std::condition_variable cv_read_not_empty, cv_read_not_full, cv_hash_ready, cv_hash_not_full, cv_write_ready;
     std::deque<RawJob> read_queue;
+    std::deque<HashJob> hash_queue;
     std::map<uint64_t, EncodedJob> encoded_map;
-    bool reader_done = false;
+    bool all_read_done = false;
+    bool all_hash_done = false;
+    bool all_workers_done = false;
     std::atomic<bool> io_failed{false};
     std::atomic<uint64_t> bad_sectors{0};
     std::string worker_err;
@@ -401,12 +498,33 @@ bool backup_disk_to_gzimg(
     uint64_t bytes_done = 0;
     uint64_t bytes_written_comp = 0;
 
-    emit_log(log_cb, "Starting parallel Zstd (" + std::to_string(num_workers) + " workers) backup: " +
+    emit_log(log_cb, "Starting parallel Zstd L" + std::to_string(zstd_lvl) + " (" +
+                         std::to_string(num_workers) + " workers) backup: " +
                          format_bytes(total_payload_bytes) + " allocated data...");
 
     const auto start_tp = std::chrono::steady_clock::now();
 
-    // Writer thread preserves exact sequence & computes partition SHA-256 cleanly
+    // Dedicated SHA-256 thread so disk Reader never waits for CPU hashing
+    std::thread hasher_thr([&]() {
+        while (true) {
+            HashJob hj;
+            {
+                std::unique_lock<std::mutex> lk(hash_mtx);
+                cv_hash_ready.wait(lk, [&]() {
+                    return !hash_queue.empty() || all_hash_done || cancel_flag.load() || io_failed.load();
+                });
+                if (cancel_flag.load() || io_failed.load() || (hash_queue.empty() && all_hash_done)) break;
+                hj = std::move(hash_queue.front());
+                hash_queue.pop_front();
+                cv_hash_not_full.notify_one();
+            }
+            if (hj.part_idx < part_hashers.size() && hj.raw) {
+                part_hashers[hj.part_idx].update(hj.raw->data(), hj.raw->size());
+            }
+        }
+    });
+
+    // Writer thread preserves exact sequence
     std::thread writer([&]() {
         uint64_t next_seq = 0;
         while (true) {
@@ -415,13 +533,13 @@ bool backup_disk_to_gzimg(
                 std::unique_lock<std::mutex> lk(write_mtx);
                 cv_write_ready.wait(lk, [&]() {
                     return encoded_map.count(next_seq) > 0 ||
-                           (reader_done && encoded_map.empty() && read_queue.empty()) ||
+                           (all_workers_done && encoded_map.empty()) ||
                            cancel_flag.load() || io_failed.load();
                 });
                 if (cancel_flag.load() || io_failed.load()) break;
                 auto it = encoded_map.find(next_seq);
                 if (it == encoded_map.end()) {
-                    if (reader_done && read_queue.empty()) break;
+                    if (all_workers_done) break;
                     continue;
                 }
                 ej = std::move(it->second);
@@ -443,6 +561,10 @@ bool backup_disk_to_gzimg(
                 std::lock_guard<std::mutex> lk(write_mtx);
                 worker_err = "Write failure to .gzimg: " + win32_error_text(GetLastError());
                 io_failed.store(true);
+                cv_read_not_full.notify_all();
+                cv_hash_not_full.notify_all();
+                cv_read_not_empty.notify_all();
+                cv_hash_ready.notify_all();
                 break;
             }
 
@@ -494,43 +616,53 @@ bool backup_disk_to_gzimg(
                 {
                     std::unique_lock<std::mutex> lk(read_mtx);
                     cv_read_not_empty.wait(lk, [&]() {
-                        return !read_queue.empty() || reader_done || cancel_flag.load() || io_failed.load();
+                        return !read_queue.empty() || all_read_done || cancel_flag.load() || io_failed.load();
                     });
-                    if (cancel_flag.load() || io_failed.load() || (read_queue.empty() && reader_done)) break;
+                    if (cancel_flag.load() || io_failed.load() || (read_queue.empty() && all_read_done)) break;
                     job = std::move(read_queue.front());
                     read_queue.pop_front();
                     cv_read_not_full.notify_one();
                 }
 
+                const auto& raw_vec = *job.raw;
                 EncodedJob ej;
                 ej.seq = job.seq;
                 ej.part_idx = job.part_idx;
                 ej.rel_offset = job.rel_offset;
-                ej.raw_size = static_cast<uint32_t>(job.raw.size());
-                ej.crc32 = crc32_compute(job.raw.data(), job.raw.size());
+                ej.raw_size = static_cast<uint32_t>(raw_vec.size());
+                ej.crc32 = crc32_compute(raw_vec.data(), raw_vec.size());
 
-                // Check all-zero chunk fast path
+                // Fast 64-bit word scan for all-zero chunk detection
                 bool all_zero = true;
-                for (uint8_t b : job.raw) {
-                    if (b != 0) { all_zero = false; break; }
+                {
+                    const size_t n8 = raw_vec.size() / 8;
+                    const auto* w64 = reinterpret_cast<const uint64_t*>(raw_vec.data());
+                    for (size_t k = 0; k < n8; ++k) {
+                        if (w64[k] != 0) { all_zero = false; break; }
+                    }
+                    if (all_zero) {
+                        for (size_t k = n8 * 8; k < raw_vec.size(); ++k) {
+                            if (raw_vec[k] != 0) { all_zero = false; break; }
+                        }
+                    }
                 }
                 if (all_zero) {
                     ej.flags |= kChunkZeroFill;
                 } else {
                     std::vector<uint8_t> comp;
-                    if (zstd_lvl > 0 && cctx) {
-                        size_t bound = ZSTD_compressBound(job.raw.size());
+                    if (zstd_lvl != 0 && cctx) {
+                        size_t bound = ZSTD_compressBound(raw_vec.size());
                         comp.resize(bound);
                         size_t csz = ZSTD_compressCCtx(cctx, comp.data(), bound,
-                                                       job.raw.data(), job.raw.size(), zstd_lvl);
-                        if (!ZSTD_isError(csz) && csz < job.raw.size()) {
+                                                       raw_vec.data(), raw_vec.size(), zstd_lvl);
+                        if (!ZSTD_isError(csz) && csz < raw_vec.size()) {
                             comp.resize(csz);
                             ej.flags |= kChunkCompressed;
                         } else {
-                            comp = std::move(job.raw);
+                            comp = raw_vec;
                         }
                     } else {
-                        comp = std::move(job.raw);
+                        comp = raw_vec;
                     }
 
                     if (encrypted) {
@@ -560,7 +692,7 @@ bool backup_disk_to_gzimg(
             if (cctx) ZSTD_freeCCtx(cctx);
             if (active_workers.fetch_sub(1) == 1) {
                 std::lock_guard<std::mutex> lk(write_mtx);
-                reader_done = true;
+                all_workers_done = true;
                 cv_write_ready.notify_all();
             }
         });
@@ -584,15 +716,10 @@ bool backup_disk_to_gzimg(
         for (const auto& ex : rp.chunks) {
             if (cancel_flag.load() || io_failed.load()) break;
 
-            RawJob rj;
-            rj.seq = seq++;
-            rj.part_idx = static_cast<uint32_t>(pi);
-            rj.rel_offset = ex.offset_bytes;
-            rj.raw.resize(static_cast<size_t>(ex.length_bytes));
-
+            auto buf = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(ex.length_bytes));
             uint64_t bad_cnt = 0;
             if (!read_exact_at(hsrc, rp.read_base_offset + ex.offset_bytes,
-                               rj.raw.data(), static_cast<uint32_t>(ex.length_bytes),
+                               buf->data(), static_cast<uint32_t>(ex.length_bytes),
                                disk_meta.sector_size, opts.skip_bad_sectors, bad_cnt)) {
                 err_out = "Disk read error at offset " + std::to_string(ex.offset_bytes) +
                           ": " + win32_error_text(GetLastError());
@@ -601,27 +728,44 @@ bool backup_disk_to_gzimg(
             }
             if (bad_cnt > 0) bad_sectors.fetch_add(bad_cnt);
 
-            part_hashers[pi].update(rj.raw.data(), rj.raw.size());
+            {
+                std::unique_lock<std::mutex> lk(hash_mtx);
+                cv_hash_not_full.wait(lk, [&]() {
+                    return hash_queue.size() < 24 || cancel_flag.load() || io_failed.load();
+                });
+                if (cancel_flag.load() || io_failed.load()) break;
+                hash_queue.push_back(HashJob{static_cast<uint32_t>(pi), buf});
+                cv_hash_ready.notify_one();
+            }
 
             {
                 std::unique_lock<std::mutex> lk(read_mtx);
                 cv_read_not_full.wait(lk, [&]() {
-                    return read_queue.size() < 16 || cancel_flag.load() || io_failed.load();
+                    return read_queue.size() < 24 || cancel_flag.load() || io_failed.load();
                 });
                 if (cancel_flag.load() || io_failed.load()) break;
-                read_queue.push_back(std::move(rj));
+                read_queue.push_back(RawJob{seq++, static_cast<uint32_t>(pi), ex.offset_bytes, std::move(buf)});
                 cv_read_not_empty.notify_one();
             }
         }
         CloseHandle(hsrc);
-        disk_meta.partitions[pi].payload_sha256 = part_hashers[pi].finish();
     }
 
     {
         std::lock_guard<std::mutex> lk(read_mtx);
-        reader_done = true;
+        all_read_done = true;
     }
     cv_read_not_empty.notify_all();
+    {
+        std::lock_guard<std::mutex> lk(hash_mtx);
+        all_hash_done = true;
+    }
+    cv_hash_ready.notify_all();
+
+    hasher_thr.join();
+    for (size_t pi = 0; pi < plans.size(); ++pi) {
+        disk_meta.partitions[pi].payload_sha256 = part_hashers[pi].finish();
+    }
     for (auto& t : workers) t.join();
     {
         std::lock_guard<std::mutex> lk(write_mtx);

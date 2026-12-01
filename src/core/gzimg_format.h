@@ -11,10 +11,11 @@ inline constexpr uint32_t kGzFormatVersion = 1;
 inline constexpr uint32_t kGzDefaultChunkBytes = 4U * 1024U * 1024U;  // 4 MB
 
 enum GzCompression : uint32_t {
-    kCompressNone = 0,       // Raw / maximum NVMe speed
-    kCompressZstdFast = 1,   // Zstd level 1 (recommended ultra-fast)
-    kCompressZstdBal = 2,    // Zstd level 3 (balanced)
-    kCompressZstdMax = 3,    // Zstd level 9 (smallest image)
+    kCompressNone = 0,            // Raw / maximum NVMe speed
+    kCompressZstdFast = 1,        // Zstd level 1
+    kCompressZstdBal = 2,         // Zstd level 5 (balanced compact, recommended)
+    kCompressZstdMax = 3,         // Zstd level 9 (smallest image)
+    kCompressZstdUltraFast = 4,   // Zstd level -2 (ultra-fast CPU)
 };
 
 enum GzPartitionStyle : uint32_t {
