@@ -605,7 +605,17 @@ void start_active_operation(AppState* st) {
 
         for (const auto& d : st->disks) {
             if (d.disk_index == opts.source_disk_index && is_path_on_disk(opts.output_file, &d)) {
-                append_log(st, "TIP: Saving .gzimg onto a DIFFERENT physical drive improves speed significantly!");
+                append_log(st, "WARNING: Output path is on the SAME physical disk as Source Disk!");
+                if (MessageBoxW(
+                        hwnd,
+                        L"تنبيه مهم للسرعة:\nملف الباك اب محفوظ حالياً على نفس الهارد المصدر (مثلاً C: على Disk 0)!\n"
+                        L"ده بيبطأ السرعة 3 أضعاف بسبب القراءة والكتابة و VSS على نفس الهارد.\n\n"
+                        L"يُفضّل اختيار هارد ثاني (مثل Disk 1 أو Disk 2) من زر Browse.\n"
+                        L"هل تريد الاستمرار على نفس الهارد على أي حال؟",
+                        L"GHAZAL AUTO - Same Disk Warning",
+                        MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) != IDYES) {
+                    return;
+                }
                 break;
             }
         }
@@ -879,10 +889,10 @@ void create_ui_controls(AppState* st, HWND hwnd) {
     };
     add_comp(L"None (Raw Max Speed)", kCompressNone);
     add_comp(L"Zstd Ultra-Fast (L-2)", kCompressZstdUltraFast);
-    add_comp(L"Zstd Fast (Level 1)", kCompressZstdFast);
-    add_comp(L"Zstd Compact (L5 - Best)", kCompressZstdBal);
+    add_comp(L"Zstd Fast (L1 - Fastest)", kCompressZstdFast);
+    add_comp(L"Zstd Compact (L5 - Small)", kCompressZstdBal);
     add_comp(L"Zstd Max Small (Level 9)", kCompressZstdMax);
-    SendMessageW(st->combo_comp, CB_SETCURSEL, 3, 0);
+    SendMessageW(st->combo_comp, CB_SETCURSEL, 2, 0);
 
     st->lbl_img_info = mk_lbl(L"Image Info: Click Inspect after choosing a .gzimg file.", 230, 382, 740, 22, IDC_IMG_INFO_LABEL);
 

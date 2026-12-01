@@ -240,8 +240,8 @@ bool query_volume_extents(
     }
 
     excluded_bytes_out = exclude_system_junk_from_bitmap(dev_path, vb->Buffer, total_clusters, cluster_size);
-    // Merge up to 512 KB gaps so fragmented OS/Xentry files read cleanly as sequential multi-MB I/O
-    auto coalesced = build_extents_from_bitmap(vb->Buffer, total_clusters, cluster_size, 524288ULL);
+    // Keep gap merge tight (16 KB) so SSDs never read gigabytes of empty fragmented space
+    auto coalesced = build_extents_from_bitmap(vb->Buffer, total_clusters, cluster_size, 16384ULL);
     out_runs = chunk_extents(coalesced, chunk_size);
     used_bitmap = !out_runs.empty();
     return used_bitmap;
@@ -402,6 +402,15 @@ bool backup_disk_to_gzimg(
         return false;
     }
 
+    // Create/truncate output file BEFORE creating VSS snapshot so overwriting an old
+    // .gzimg on the source drive never drags the old backup into the VSS snapshot!
+    HANDLE hout = CreateFileW(opts.output_file.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                              CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (hout == INVALID_HANDLE_VALUE) {
+        err_out = "Cannot create output .gzimg file: " + win32_error_text(GetLastError());
+        return false;
+    }
+
     VssSnapshotSet vss;
     GzDiskMeta disk_meta;
     std::vector<PartReadPlan> plans;
@@ -409,6 +418,8 @@ bool backup_disk_to_gzimg(
 
     if (!prepare_source_read_plans(*src_disk, opts.raw_sector_mode, opts.use_vss,
                                    chunk_sz, vss, disk_meta, plans, log_cb, err_out)) {
+        CloseHandle(hout);
+        DeleteFileW(opts.output_file.c_str());
         return false;
     }
 
@@ -436,16 +447,11 @@ bool backup_disk_to_gzimg(
         hdr.kdf_iterations = kPbkdf2Iters;
         if (!random_bytes(hdr.salt, sizeof(hdr.salt)) ||
             !derive_key_pbkdf2(opts.password, hdr.salt, sizeof(hdr.salt), hdr.kdf_iterations, enc_key)) {
+            CloseHandle(hout);
+            DeleteFileW(opts.output_file.c_str());
             err_out = "CNG PBKDF2 key derivation failed.";
             return false;
         }
-    }
-
-    HANDLE hout = CreateFileW(opts.output_file.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-                              CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-    if (hout == INVALID_HANDLE_VALUE) {
-        err_out = "Cannot create output .gzimg file: " + win32_error_text(GetLastError());
-        return false;
     }
 
     if (!write_file_exact(hout, &hdr, sizeof(hdr))) {
